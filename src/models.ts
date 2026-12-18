@@ -19,6 +19,8 @@ import {
 import { EMPTY_RATIOS } from "./types.ts";
 import type { ModelLookupItem, NewAPIModelApi, NewAPIModelEntry, Ratios } from "./types.ts";
 
+type ProviderChatModelConfig = Extract<ProviderModelConfig, { type?: "chat" }>;
+
 export function resolveApiBaseUrl(baseUrl: string, api: Api): string {
 	switch (api) {
 		case "openai-completions":
@@ -48,6 +50,27 @@ export function findRatio(modelId: string, ratios: Record<string, number>): numb
 
 let cachedEnrichmentLookup: Map<string, ModelLookupItem> | undefined;
 
+function normalizeModelId(id: string): string {
+	return id.replaceAll(".", "-").toLowerCase();
+}
+
+function stripModelIdPrefix(id: string): string {
+	const slash = id.indexOf("/");
+	return slash === -1 ? id : id.slice(slash + 1);
+}
+
+/** Resolve an upstream model ID against enrichment keys, also trying the bare name after any prefix. */
+function lookupEnrichedModel(
+	lookup: Map<string, ModelLookupItem>,
+	modelId: string,
+): ModelLookupItem | undefined {
+	const direct = lookup.get(normalizeModelId(modelId));
+	if (direct) return direct;
+	const stripped = stripModelIdPrefix(modelId);
+	if (stripped === modelId) return undefined;
+	return lookup.get(normalizeModelId(stripped));
+}
+
 function getEnrichmentLookup(): Map<string, ModelLookupItem> {
 	if (cachedEnrichmentLookup) return cachedEnrichmentLookup;
 
@@ -62,8 +85,7 @@ function getEnrichmentLookup(): Map<string, ModelLookupItem> {
 
 		for (const model of providerModels) {
 			if (!SUPPORTED_NEWAPI_MODEL_APIS.has(model.api as NewAPIModelApi)) continue;
-			const stripped = model.id.includes("/") ? model.id.slice(model.id.indexOf("/") + 1) : model.id;
-			const normalizedId = stripped.replaceAll(".", "-").toLowerCase();
+			const normalizedId = normalizeModelId(stripModelIdPrefix(model.id));
 			// Provider order is intentional: the first matching built-in model supplies metadata.
 			if (lookup.has(normalizedId)) continue;
 
@@ -85,7 +107,7 @@ function getEnrichmentLookup(): Map<string, ModelLookupItem> {
 }
 
 export function isEnrichedModelId(modelId: string): boolean {
-	return getEnrichmentLookup().has(modelId.replaceAll(".", "-").toLowerCase());
+	return lookupEnrichedModel(getEnrichmentLookup(), modelId) !== undefined;
 }
 
 export interface ModelApiOverrideRule {
@@ -184,16 +206,15 @@ export function buildProviderModels(params: {
 	apiModels: NewAPIModelEntry[];
 	ratios: Ratios;
 	modelApiOverrides: Record<string, string>;
-}): ProviderModelConfig[] {
+}): ProviderChatModelConfig[] {
 	const { providerName, baseUrl, apiModels, ratios, modelApiOverrides } = params;
 	const enrichmentLookup = getEnrichmentLookup();
 	const { rules, errors } = compileModelApiOverrides(modelApiOverrides);
 	for (const error of errors) console.warn(`NewAPI [${providerName}]: modelApiOverrides ${error} — ignoring it.`);
-	const models: ProviderModelConfig[] = [];
+	const models: ProviderChatModelConfig[] = [];
 
 	for (const modelEntry of apiModels) {
-		const normalizedId = modelEntry.id.replaceAll(".", "-").toLowerCase();
-		const enriched = enrichmentLookup.get(normalizedId);
+		const enriched = lookupEnrichedModel(enrichmentLookup, modelEntry.id);
 		const gatewayApis = new Set<NewAPIModelApi>();
 		for (const type of modelEntry.supportedEndpointTypes) {
 			for (const candidate of ENDPOINT_TYPE_TO_APIS[type] ?? []) gatewayApis.add(candidate);

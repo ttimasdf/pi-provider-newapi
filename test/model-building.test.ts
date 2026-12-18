@@ -8,6 +8,7 @@ import { getModels } from "@earendil-works/pi-ai/compat";
 import {
 	buildProviderModels,
 	compileModelApiOverrides,
+	isEnrichedModelId,
 	resolveApiBaseUrl,
 } from "../src/models.ts";
 import type { Ratios } from "../src/types.ts";
@@ -125,4 +126,33 @@ test("buildProviderModels: enriched metadata and compatibility are preserved", (
 		...base.compat,
 		supportsDeveloperRole: false,
 	});
+});
+
+test("buildProviderModels: prefixed upstream IDs enrich from bare built-in IDs", () => {
+	const base = getModels("deepseek")[0];
+	assert.ok(base, "expected at least one built-in deepseek model");
+
+	const upstreamId = `newapi/${base.id}`;
+	const models = build([{ id: upstreamId, supportedEndpointTypes: [] }]);
+
+	assert.equal(models[0].id, upstreamId);
+	assert.equal(models[0].name, base.name);
+	assert.equal(models[0].reasoning, base.reasoning);
+	assert.equal(models[0].contextWindow, base.contextWindow);
+	assert.equal(models[0].maxTokens, base.maxTokens);
+	assert.deepEqual(models[0].input, base.input);
+	assert.deepEqual(models[0].compat, {
+		...base.compat,
+		supportsDeveloperRole: false,
+	});
+});
+
+test("isEnrichedModelId: matches direct and prefixed IDs, rejects unknown bare names", () => {
+	const base = getModels("deepseek")[0];
+	assert.ok(base, "expected at least one built-in deepseek model");
+
+	assert.equal(isEnrichedModelId(base.id), true);
+	assert.equal(isEnrichedModelId(`newapi/${base.id}`), true);
+	assert.equal(isEnrichedModelId(`NEWAPI/${base.id.toUpperCase()}`), true);
+	assert.equal(isEnrichedModelId("newapi/unknown-model-xyz"), false);
 });
