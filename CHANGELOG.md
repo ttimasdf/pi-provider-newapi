@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-18
+
 ### Fixed
 
 - Match upstream model IDs against pi's built-in catalog with and without a leading vendor prefix, so IDs such as `newapi/deepseek-v4-flash` still receive enriched metadata.
