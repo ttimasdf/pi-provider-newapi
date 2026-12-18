@@ -15,7 +15,7 @@ export function getConfigPath(): string {
 /** Parse JSON and validate every field represented by the current config schema. */
 export function deserializeConfig(raw: string): NewAPIConfig {
 	const parsed = deserializeVersionedConfig(raw);
-	if (parsed.kind !== "v1") {
+	if (parsed.kind !== "v2") {
 		throw new Error(`expected config schema v${CONFIG_SCHEMA_VERSION}, received schema v${parsed.schemaVersion}`);
 	}
 	return parsed.data;

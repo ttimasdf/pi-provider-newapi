@@ -89,15 +89,15 @@ function emptyConfig(): NewAPIConfig {
 }
 
 function migrateCandidate(candidate: ParsedConfig): NewAPIConfig {
-	if (candidate.kind === "v1") return candidate.data;
-	if (candidate.kind !== "v0") {
+	if (candidate.kind === "v2") return candidate.data;
+	if (candidate.kind !== "v1") {
 		throw new Error(`cannot migrate future config schema v${candidate.schemaVersion}`);
 	}
 
 	const providers: Record<string, ProviderEntry> = {};
 	for (const [name, entry] of Object.entries(candidate.data.providers)) {
 		providers[name] = {
-			baseUrl: entry.baseUrl ?? "",
+			baseUrl: entry.baseUrl,
 			modelApiOverrides: entry.modelApiOverrides ?? {},
 		};
 	}

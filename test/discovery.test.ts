@@ -9,7 +9,8 @@ import { test } from "node:test";
 import type { Api, Model, RefreshModelsContext } from "@earendil-works/pi-ai";
 import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 
-import { writeConfigAtomic } from "../src/config.ts";
+import { readConfig, writeConfigAtomic } from "../src/config.ts";
+import { CONFIG_SCHEMA_VERSION } from "../src/constants.ts";
 import { refreshProviderModels } from "../src/discovery.ts";
 
 type ModelsPublication = Parameters<RefreshModelsContext["publish"]>[0];
@@ -32,13 +33,40 @@ function storedModels(models: ProviderModelConfig[]): readonly Model<Api>[] {
 	return models as unknown as readonly Model<Api>[];
 }
 
+function makeContext(publish: RefreshModelsContext["publish"]): RefreshModelsContext {
+	return {
+		allowNetwork: true,
+		signal: new AbortController().signal,
+		publish,
+	};
+}
+
+function jsonResponse(payload: unknown, status = 200): Response {
+	return new Response(JSON.stringify(payload), {
+		status,
+		headers: { "content-type": "application/json" },
+	});
+}
+
+async function captureWarnings(run: () => Promise<void>): Promise<string[]> {
+	const warnings: string[] = [];
+	const originalWarn = console.warn;
+	console.warn = (...values: unknown[]) => warnings.push(values.map(String).join(" "));
+	try {
+		await run();
+	} finally {
+		console.warn = originalWarn;
+	}
+	return warnings;
+}
+
 async function withAgentDir(run: () => Promise<void>): Promise<void> {
 	const previous = process.env.PI_CODING_AGENT_DIR;
 	const agentDir = mkdtempSync(join(tmpdir(), "newapi-discovery-"));
 	process.env.PI_CODING_AGENT_DIR = agentDir;
 	try {
 		writeConfigAtomic({
-			version: 1,
+			version: CONFIG_SCHEMA_VERSION,
 			providers: {
 				gw: { baseUrl: "https://gw.example.com", modelApiOverrides: {} },
 			},
@@ -106,6 +134,113 @@ test("refreshProviderModels: persists fresh models through context.publish", asy
 			assert.deepEqual(publications[0].persist?.models, storedModels(result));
 			assert.equal(typeof publications[0].persist?.checkedAt, "number");
 			assert.equal(publications[0].update, undefined);
+		} finally {
+			globalThis.fetch = previousFetch;
+		}
+	});
+});
+
+test("refreshProviderModels: disables ratio config after success:false and stops probing", async () => {
+	await withAgentDir(async () => {
+		const previousFetch = globalThis.fetch;
+		const requestedUrls: string[] = [];
+		globalThis.fetch = async (input) => {
+			const url = input instanceof Request ? input.url : String(input);
+			requestedUrls.push(url);
+			return url.endsWith("/api/ratio_config")
+				? jsonResponse({ success: false, message: "倍率配置接口未启用" })
+				: jsonResponse({ data: [{ id: "fresh-model", supported_endpoint_types: ["openai"] }] });
+		};
+
+		try {
+			const warnings = await captureWarnings(async () => {
+				const context = makeContext(async () => true);
+				await refreshProviderModels("gw", context);
+				await refreshProviderModels("gw", context);
+			});
+
+			assert.equal(requestedUrls.filter((url) => url.endsWith("/api/ratio_config")).length, 1);
+			assert.equal(warnings.length, 1);
+			assert.match(warnings[0], /ratio_config unavailable.*disabling ratio metadata/);
+			assert.equal(readConfig().providers.gw.ratioConfigAvailable, false);
+		} finally {
+			globalThis.fetch = previousFetch;
+		}
+	});
+});
+
+test("refreshProviderModels: disables ratio config after HTTP rejection", async () => {
+	await withAgentDir(async () => {
+		const previousFetch = globalThis.fetch;
+		globalThis.fetch = async (input) => {
+			const url = input instanceof Request ? input.url : String(input);
+			return url.endsWith("/api/ratio_config")
+				? jsonResponse({ success: false, message: "disabled" }, 403)
+				: jsonResponse({ data: [{ id: "fresh-model", supported_endpoint_types: ["openai"] }] });
+		};
+
+		try {
+			const warnings = await captureWarnings(async () => {
+				await refreshProviderModels("gw", makeContext(async () => true));
+			});
+
+			assert.equal(warnings.length, 1);
+			assert.match(warnings[0], /HTTP 403/);
+			assert.equal(readConfig().providers.gw.ratioConfigAvailable, false);
+		} finally {
+			globalThis.fetch = previousFetch;
+		}
+	});
+});
+
+test("refreshProviderModels: disables ratio config after a fetch failure", async () => {
+	await withAgentDir(async () => {
+		const previousFetch = globalThis.fetch;
+		globalThis.fetch = async (input) => {
+			const url = input instanceof Request ? input.url : String(input);
+			if (url.endsWith("/api/ratio_config")) throw new Error("fetch failed");
+			return jsonResponse({ data: [{ id: "fresh-model", supported_endpoint_types: ["openai"] }] });
+		};
+
+		try {
+			const warnings = await captureWarnings(async () => {
+				await refreshProviderModels("gw", makeContext(async () => true));
+			});
+
+			assert.equal(warnings.length, 1);
+			assert.match(warnings[0], /fetch failed/);
+			assert.equal(readConfig().providers.gw.ratioConfigAvailable, false);
+		} finally {
+			globalThis.fetch = previousFetch;
+		}
+	});
+});
+
+test("refreshProviderModels: skips ratio config when disabled in provider config", async () => {
+	await withAgentDir(async () => {
+		writeConfigAtomic({
+			version: CONFIG_SCHEMA_VERSION,
+			providers: {
+				gw: { baseUrl: "https://gw.example.com", modelApiOverrides: {}, ratioConfigAvailable: false },
+			},
+			settings: {},
+		});
+		const previousFetch = globalThis.fetch;
+		const requestedUrls: string[] = [];
+		globalThis.fetch = async (input) => {
+			const url = input instanceof Request ? input.url : String(input);
+			requestedUrls.push(url);
+			return jsonResponse({ data: [{ id: "fresh-model", supported_endpoint_types: ["openai"] }] });
+		};
+
+		try {
+			const warnings = await captureWarnings(async () => {
+				const result = await refreshProviderModels("gw", makeContext(async () => true));
+				assert.equal(result.length, 1);
+			});
+
+			assert.deepEqual(requestedUrls, ["https://gw.example.com/v1/models"]);
+			assert.deepEqual(warnings, []);
 		} finally {
 			globalThis.fetch = previousFetch;
 		}

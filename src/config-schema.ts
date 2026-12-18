@@ -2,7 +2,7 @@
 
 import { Type, type Static } from "typebox";
 import Value from "typebox/value";
-import { CONFIG_SCHEMA_VERSION } from "./constants.ts";
+import { CONFIG_SCHEMA_VERSION, LAST_SUPPORTED_SCHEMA_RELEASES } from "./constants.ts";
 
 const ModelApiSchema = Type.Union([
 	Type.Literal("anthropic-messages"),
@@ -29,48 +29,47 @@ const SettingsV1Schema = Type.Object(
 
 export const ConfigV1Schema = Type.Object(
 	{
-		version: Type.Literal(CONFIG_SCHEMA_VERSION),
+		version: Type.Literal(1),
 		providers: Type.Record(Type.String(), ProviderV1Schema),
 		settings: SettingsV1Schema,
 	},
 	{ additionalProperties: false },
 );
 
-const ProviderV0Schema = Type.Object(
+const ProviderV2Schema = Type.Object(
 	{
 		baseUrl: Type.String(),
 		modelApiOverrides: Type.Optional(ModelApiOverridesSchema),
-		modelOverrides: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+		ratioConfigAvailable: Type.Optional(Type.Boolean()),
 	},
 	{ additionalProperties: false },
 );
 
-const SettingsV0Schema = Type.Object(
+const SettingsV2Schema = Type.Object(
 	{
 		onboardingWarnCountdown: Type.Optional(Type.Number()),
-		sendSessionAffinityHeaders: Type.Optional(Type.Boolean()),
 	},
 	{ additionalProperties: false },
 );
 
-export const ConfigV0Schema = Type.Object(
+export const ConfigV2Schema = Type.Object(
 	{
-		version: Type.Optional(Type.Literal(0)),
-		providers: Type.Record(Type.String(), ProviderV0Schema),
-		settings: SettingsV0Schema,
+		version: Type.Literal(CONFIG_SCHEMA_VERSION),
+		providers: Type.Record(Type.String(), ProviderV2Schema),
+		settings: SettingsV2Schema,
 	},
 	{ additionalProperties: false },
 );
 
 export type NewAPIModelApi = Static<typeof ModelApiSchema>;
-export type ProviderEntry = Static<typeof ProviderV1Schema>;
-export type Settings = Static<typeof SettingsV1Schema>;
-export type NewAPIConfig = Static<typeof ConfigV1Schema>;
-export type NewAPIConfigV0 = Static<typeof ConfigV0Schema>;
+export type ProviderEntry = Static<typeof ProviderV2Schema>;
+export type Settings = Static<typeof SettingsV2Schema>;
+export type NewAPIConfig = Static<typeof ConfigV2Schema>;
+export type NewAPIConfigV1 = Static<typeof ConfigV1Schema>;
 
 export type ParsedConfig =
-	| { kind: "v0"; schemaVersion: 0; data: NewAPIConfigV0 }
-	| { kind: "v1"; schemaVersion: 1; data: NewAPIConfig }
+	| { kind: "v1"; schemaVersion: 1; data: NewAPIConfigV1 }
+	| { kind: "v2"; schemaVersion: 2; data: NewAPIConfig }
 	| { kind: "future"; schemaVersion: number; data: unknown };
 
 function errorMessage(error: unknown): string {
@@ -125,6 +124,18 @@ export function detectConfigSchemaVersion(value: unknown): number {
 	return version;
 }
 
+function unsupportedSchemaMessage(schemaVersion: number): string {
+	const previous = CONFIG_SCHEMA_VERSION - 1;
+	const release = LAST_SUPPORTED_SCHEMA_RELEASES[schemaVersion];
+	const guidance = release
+		? ` Downgrade to pi-provider-newapi@${release} to auto-upgrade schema v${schemaVersion} to the next schema, then upgrade back to this version.`
+		: " Downgrade to the last release that still supports this schema, let it auto-upgrade the config, then upgrade back to this version.";
+	return (
+		`config schema v${schemaVersion} is too old to migrate directly; only schema v${previous} can be upgraded to v${CONFIG_SCHEMA_VERSION}.` +
+		guidance
+	);
+}
+
 /** Parse JSON and validate against the schema selected exclusively by its version field. */
 export function deserializeVersionedConfig(raw: string): ParsedConfig {
 	const value = JSON.parse(raw) as unknown;
@@ -132,11 +143,14 @@ export function deserializeVersionedConfig(raw: string): ParsedConfig {
 	if (schemaVersion > CONFIG_SCHEMA_VERSION) {
 		return { kind: "future", schemaVersion, data: value };
 	}
+	if (schemaVersion < CONFIG_SCHEMA_VERSION - 1) {
+		throw new Error(unsupportedSchemaMessage(schemaVersion));
+	}
 
 	try {
-		return schemaVersion === 0
-			? { kind: "v0", schemaVersion: 0, data: Value.Parse(ConfigV0Schema, value) }
-			: { kind: "v1", schemaVersion: 1, data: Value.Parse(ConfigV1Schema, value) };
+		return schemaVersion === 1
+			? { kind: "v1", schemaVersion: 1, data: Value.Parse(ConfigV1Schema, value) }
+			: { kind: "v2", schemaVersion: 2, data: Value.Parse(ConfigV2Schema, value) };
 	} catch (error) {
 		throw new Error(`config schema v${schemaVersion} validation failed: ${errorMessage(error)}`);
 	}

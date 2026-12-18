@@ -4,7 +4,15 @@ import type { BuiltinProvider } from "@earendil-works/pi-ai/compat";
 import type { NewAPIModelApi } from "./types.ts";
 
 export const CONFIG_FILENAME = "provider-newapi.json";
-export const CONFIG_SCHEMA_VERSION = 1;
+export const CONFIG_SCHEMA_VERSION = 2;
+/**
+ * Last extension release that can still auto-upgrade each retired config schema.
+ * Only the immediately preceding schema (N-1) is upgraded directly; older configs are
+ * directed to the last release that supports their schema to migrate there first.
+ */
+export const LAST_SUPPORTED_SCHEMA_RELEASES: Readonly<Record<number, string>> = {
+	0: "0.5.1",
+};
 export const QUOTA_PER_USD = 500_000;
 export const TOKENS_PER_COST = 1_000_000;
 export const DEFAULT_GROUP_RATE = 1.0;

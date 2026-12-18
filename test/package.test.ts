@@ -12,7 +12,7 @@ test("package exposes the NewAPI config recovery prompt", () => {
 
 	const prompt = readFileSync(new URL("../prompts/newapi-config-recover.md", import.meta.url), "utf-8");
 	assert.match(prompt, /This prompt is self-contained/);
-	assert.match(prompt, /"version": 1/);
+	assert.match(prompt, /"version": 2/);
 	assert.match(prompt, /anthropic-messages.*openai-completions.*openai-responses/s);
 	assert.match(prompt, /malformed or truncated JSON/);
 	assert.match(prompt, /models-generated\.json.*lowest to highest/s);

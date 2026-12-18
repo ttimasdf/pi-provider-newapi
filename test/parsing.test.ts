@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { parseModelsResponse, parseRatioConfig } from "../src/models.ts";
+import { getRatioConfigRejection, parseModelsResponse, parseRatioConfig } from "../src/models.ts";
 
 test("parseModelsResponse: extracts ids and skips malformed entries", () => {
 	const models = parseModelsResponse({ data: [{ id: "a" }, { foo: 1 }, { id: 2 }, { id: "b" }] });
@@ -66,4 +66,12 @@ test("parseRatioConfig: malformed input yields empty maps", () => {
 test("parseRatioConfig: filters non-numeric ratio values", () => {
 	const ratios = parseRatioConfig({ data: { model_ratio: { good: 2, bad: "x", nan: Number.NaN } } });
 	assert.deepEqual(ratios.modelRatios, { good: 2 });
+});
+
+test("getRatioConfigRejection: flags rejected or non-object payloads only", () => {
+	assert.equal(getRatioConfigRejection({ success: false, message: "disabled" }), "gateway rejected ratio config: disabled");
+	assert.equal(getRatioConfigRejection({ success: false }), "gateway rejected ratio config");
+	assert.equal(getRatioConfigRejection("nope"), "payload is not a JSON object");
+	assert.equal(getRatioConfigRejection({ success: true, data: {} }), undefined);
+	assert.equal(getRatioConfigRejection({ data: {} }), undefined);
 });

@@ -2,11 +2,31 @@
 
 import type { Api, Model, RefreshModelsContext } from "@earendil-works/pi-ai";
 import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
-import { readConfig } from "./config.ts";
+import { readConfig, updateConfig } from "./config.ts";
 import { RATIO_CONFIG_FETCH_TIMEOUT_MS } from "./constants.ts";
 import { fetchWithTimeout, NewAPIError } from "./http.ts";
-import { buildProviderModels, parseModelsResponse, parseRatioConfig } from "./models.ts";
+import {
+	buildProviderModels,
+	getRatioConfigRejection,
+	parseModelsResponse,
+	parseRatioConfig,
+} from "./models.ts";
 import { EMPTY_RATIOS } from "./types.ts";
+
+async function disableRatioConfig(providerName: string): Promise<void> {
+	try {
+		await updateConfig((config) => {
+			const provider = config.providers[providerName];
+			if (!provider || provider.ratioConfigAvailable === false) return false;
+			provider.ratioConfigAvailable = false;
+			return true;
+		});
+	} catch (err) {
+		console.warn(
+			`NewAPI [${providerName}]: could not persist disabled ratio config — ${err instanceof Error ? err.message : String(err)}`,
+		);
+	}
+}
 
 /** Refresh the provider catalog while retaining the last good cached result on failure. */
 export async function refreshProviderModels(
@@ -28,17 +48,27 @@ export async function refreshProviderModels(
 		const baseUrl = entry.baseUrl.replace(/\/+$/, "");
 		// Ratio metadata improves cost reporting but is not required for model discovery.
 		let ratios = EMPTY_RATIOS;
-		try {
-			const ratioResponse = await fetchWithTimeout(`${baseUrl}/api/ratio_config`, {
-				signal: context.signal,
-				timeoutMs: RATIO_CONFIG_FETCH_TIMEOUT_MS,
-			});
-			if (ratioResponse.ok) ratios = parseRatioConfig(await ratioResponse.json());
-		} catch (err) {
-			if (err instanceof NewAPIError && err.code === "aborted") throw err;
-			console.warn(
-				`NewAPI [${providerName}]: /api/ratio_config unavailable — ${err instanceof Error ? err.message : String(err)}`,
-			);
+		if (entry.ratioConfigAvailable !== false) {
+			try {
+				const ratioResponse = await fetchWithTimeout(`${baseUrl}/api/ratio_config`, {
+					signal: context.signal,
+					timeoutMs: RATIO_CONFIG_FETCH_TIMEOUT_MS,
+				});
+				if (!ratioResponse.ok) {
+					const status = `${ratioResponse.status}${ratioResponse.statusText ? ` ${ratioResponse.statusText}` : ""}`;
+					throw new Error(`HTTP ${status}`);
+				}
+				const payload = await ratioResponse.json();
+				const rejection = getRatioConfigRejection(payload);
+				if (rejection) throw new Error(rejection);
+				ratios = parseRatioConfig(payload);
+			} catch (err) {
+				if (err instanceof NewAPIError && err.code === "aborted") throw err;
+				console.warn(
+					`NewAPI [${providerName}]: /api/ratio_config unavailable — ${err instanceof Error ? err.message : String(err)}; disabling ratio metadata for this provider.`,
+				);
+				await disableRatioConfig(providerName);
+			}
 		}
 
 		const headers: Record<string, string> = {};

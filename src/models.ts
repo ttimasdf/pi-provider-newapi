@@ -200,6 +200,15 @@ export function parseRatioConfig(json: unknown): Ratios {
 	};
 }
 
+/** Return why a gateway ratio-config payload is unusable, or undefined when it looks valid. */
+export function getRatioConfigRejection(json: unknown): string | undefined {
+	if (typeof json !== "object" || json === null) return "payload is not a JSON object";
+	const root = json as Record<string, unknown>;
+	if (root.success !== false) return undefined;
+	const message = typeof root.message === "string" && root.message ? `: ${root.message}` : "";
+	return `gateway rejected ratio config${message}`;
+}
+
 export function buildProviderModels(params: {
 	providerName: string;
 	baseUrl: string;

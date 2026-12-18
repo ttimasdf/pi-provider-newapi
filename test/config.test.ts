@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 
-import { deserializeConfig, getConfigPath, readConfig, updateConfig } from "../src/config.ts";
+import { deserializeConfig, getConfigPath, readConfig, updateConfig, writeConfigAtomic } from "../src/config.ts";
 import { CONFIG_SCHEMA_VERSION } from "../src/constants.ts";
 import { getConfigVersion, getLegacyConfigPath } from "../src/migration.ts";
 
@@ -52,6 +52,7 @@ test("readConfig: archives and migrates the legacy extensions-directory config",
 		const legacyPath = getLegacyConfigPath();
 		mkdirSync(dirname(legacyPath), { recursive: true });
 		const raw = JSON.stringify({
+			version: 1,
 			providers: {
 				gw: { baseUrl: "https://gw.example.com", modelApiOverrides: {} },
 			},
@@ -59,7 +60,7 @@ test("readConfig: archives and migrates the legacy extensions-directory config",
 		});
 		writeFileSync(legacyPath, raw);
 
-		assert.deepEqual(getConfigVersion(), { path: legacyPath, schemaVersion: 0 });
+		assert.deepEqual(getConfigVersion(), { path: legacyPath, schemaVersion: 1 });
 		assert.deepEqual(readConfig(), {
 			version: CONFIG_SCHEMA_VERSION,
 			providers: {
@@ -158,7 +159,7 @@ test("readConfig: archives JSON that does not match the NewAPIConfig schema", ()
 		});
 	}));
 
-test("readConfig: accepts missing modelApiOverrides but reports other invalid schema 1 fields", () =>
+test("readConfig: accepts missing modelApiOverrides but reports other invalid schema 2 fields", () =>
 	withAgentDir((agentDir) => {
 		const path = getConfigPath();
 		mkdirSync(dirname(path), { recursive: true });
@@ -218,25 +219,25 @@ test("readConfig: rejects and preserves newer config schemas", () =>
 		assert.equal(readFileSync(path, "utf-8"), raw);
 	}));
 
-test("readConfig: migrates schema 0 modelOverrides and preserves them in a backup", () =>
+test("readConfig: migrates schema 1 configs to schema 2 and preserves a backup", () =>
 	withAgentDir((agentDir) => {
 		const path = getConfigPath();
 		mkdirSync(dirname(path), { recursive: true });
 		const raw = JSON.stringify({
+			version: 1,
 			providers: {
 				gw: {
 					baseUrl: "https://gw.example.com",
-					modelOverrides: { old: { api: "anthropic-messages" } },
 					modelApiOverrides: {
 						"^claude-": "anthropic-messages",
 					},
 				},
 			},
-			settings: { onboardingWarnCountdown: 2, sendSessionAffinityHeaders: true },
+			settings: { onboardingWarnCountdown: 2 },
 		});
 		writeFileSync(path, raw);
 
-		assert.deepEqual(getConfigVersion(), { path, schemaVersion: 0 });
+		assert.deepEqual(getConfigVersion(), { path, schemaVersion: 1 });
 		const warnings: string[] = [];
 		const originalWarn = console.warn;
 		console.warn = (...values: unknown[]) => warnings.push(values.map(String).join(" "));
@@ -257,42 +258,63 @@ test("readConfig: migrates schema 0 modelOverrides and preserves them in a backu
 			settings: { onboardingWarnCountdown: 2 },
 		});
 		assert.equal(warnings.length, 1);
-		assert.match(warnings[0], /schema 0 config.*schema 1/);
+		assert.match(warnings[0], /schema 1 config.*schema 2/);
 		assert.match(warnings[0], /Run \/newapi-config-recover/);
-		assert.doesNotMatch(warnings[0], /legacy modelOverrides found/);
 		const backups = getBackupPaths(agentDir);
 		assert.equal(backups.length, 1);
 		assert.equal(readFileSync(backups[0], "utf-8"), raw);
-		const migrated = JSON.parse(readFileSync(path, "utf-8")) as {
-			providers: Record<string, Record<string, unknown>>;
-		};
-		assert.equal(Object.hasOwn(migrated.providers.gw, "modelOverrides"), false);
 	}));
 
-test("updateConfig: rewrites legacy fields out of extension config", async () => {
-	await withAgentDir(async () => {
+test("readConfig: rejects schema 0 and unversioned configs", () =>
+	withAgentDir((agentDir) => {
 		const path = getConfigPath();
 		mkdirSync(dirname(path), { recursive: true });
-		writeFileSync(
-			path,
-			JSON.stringify({
-				providers: {
-					gw: {
-						baseUrl: "https://gw.example.com",
-						modelOverrides: { old: { reasoning: true } },
-						modelApiOverrides: {},
-					},
-				},
-				settings: { sendSessionAffinityHeaders: true },
-			}),
-		);
+		const raw = JSON.stringify({
+			version: 0,
+			providers: { gw: { baseUrl: "https://gw.example.com" } },
+			settings: {},
+		});
+		writeFileSync(path, raw);
 
-		await updateConfig(() => true);
+		assert.throws(
+			() => deserializeConfig(raw),
+			/schema v0 is too old to migrate directly.*Downgrade to pi-provider-newapi@0\.5\.1/s,
+		);
+		assert.throws(
+			() => deserializeConfig(JSON.stringify({ providers: {}, settings: {} })),
+			/schema v0 is too old to migrate directly/,
+		);
+		assert.deepEqual(readConfig(), {
+			version: CONFIG_SCHEMA_VERSION,
+			providers: {},
+			settings: {},
+		});
+		const backups = getBackupPaths(agentDir);
+		assert.equal(backups.length, 1);
+		assert.equal(readFileSync(backups[0], "utf-8"), raw);
+	}));
+
+test("updateConfig: preserves ratioConfigAvailable", async () => {
+	await withAgentDir(async () => {
+		const path = getConfigPath();
+		writeConfigAtomic({
+			version: CONFIG_SCHEMA_VERSION,
+			providers: {
+				gw: { baseUrl: "https://gw.example.com", modelApiOverrides: {}, ratioConfigAvailable: false },
+			},
+			settings: {},
+		});
+
+		await updateConfig((config) => {
+			config.providers.other = { baseUrl: "https://other.example.com" };
+			return true;
+		});
 		const written = JSON.parse(readFileSync(path, "utf-8")) as Record<string, unknown>;
 		assert.deepEqual(written, {
 			version: CONFIG_SCHEMA_VERSION,
 			providers: {
-				gw: { baseUrl: "https://gw.example.com", modelApiOverrides: {} },
+				gw: { baseUrl: "https://gw.example.com", modelApiOverrides: {}, ratioConfigAvailable: false },
+				other: { baseUrl: "https://other.example.com" },
 			},
 			settings: {},
 		});

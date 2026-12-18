@@ -85,7 +85,7 @@ Pi 尚未通过扩展 API 提供凭据删除能力。若要同时移除凭据和
 - `pi update --models` 会立即强制刷新，无需等待后台更新。
 - 刷新成功后，pi 会把各 provider 的模型目录存入 `<agentDir>/models-store.json`。
 - 禁止网络访问时，扩展会直接恢复最近一次成功的目录，不会请求 NewAPI。
-- 刷新失败时仍会保留最后一次可用的目录。`/api/ratio_config` 是可选端点，但要生成新的模型目录，`/v1/models` 必须请求成功。
+- 刷新失败时仍会保留最后一次可用的目录。`/api/ratio_config` 是可选端点，但要生成新的模型目录，`/v1/models` 必须请求成功。`/api/ratio_config` 失败时（HTTP 错误、`success: false` 或网络错误），扩展只警告一次，并为该 provider 写入 `ratioConfigAvailable: false`；后续刷新会跳过该端点，直到你删除该字段或将其设为 `true`。
 - `/v1/models` 请求超时为 15 秒，可选比例元数据请求超时为 10 秒，添加 provider 时的连通性检查超时为 5 秒。底层仍由 pi 的全局 HTTP dispatcher 负责代理路由与空闲超时处理。
 
 目录更新使用 pi 带代次校验的发布 API，因此较早发起、较晚完成的刷新不会覆盖更新的数据。缓存中绝不会包含 API Key。
@@ -96,7 +96,7 @@ Pi 尚未通过扩展 API 提供凭据删除能力。若要同时移除凭据和
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "providers": {
     "my_gateway": {
       "baseUrl": "https://ai.example.com",
@@ -116,10 +116,12 @@ Pi 尚未通过扩展 API 提供凭据删除能力。若要同时移除凭据和
 }
 ```
 
-- **`version`** 是配置 schema 的唯一判定依据。缺少该字段或值为 `0` 时使用 schema `0`；值为 `1` 时使用当前 schema。Schema 校验不会改变这一判定。无效字段会按完整路径报告；声明了更高 schema 版本的文件会原样保留并拒绝加载，直到扩展完成升级。
+- **`version`** 是配置 schema 的唯一判定依据。`2` 选择当前 schema；`1` 文件会在创建时间戳备份后迁移到 schema `2`。Schema `0` 和缺少版本字段的文件不再受支持，会被归档并替换为空配置。校验不会改变声明的版本。无效字段会按完整路径报告；声明了更高 schema 版本的文件会原样保留并拒绝加载，直到扩展完成升级。
+- 每个 schema 版本只自动迁移紧邻的前一个 schema。版本过旧的文件会提示最后一个仍支持该 schema 的发布版本，用户可降级到该版本完成自动升级，再升级回来。
 - **`providers`** 为每个 NewAPI 网关保存一个条目。键名就是 pi 中显示的 provider ID。
 - **`baseUrl`** 是不含 `/v1` 的网关根地址；末尾的斜杠会自动移除。
 - **`modelApiOverrides`** 为可选字段；省略它等同于使用空对象。存在时，它会将 JavaScript 正则表达式映射到 pi API。规则按 JSON 中的顺序匹配，首个命中项生效。可用值为 `anthropic-messages`、`openai-completions` 和 `openai-responses`。无效的正则会被忽略并输出警告；不支持的 API 值无法通过 schema 校验，并会触发下文所述的时间戳配置备份。
+- **`ratioConfigAvailable`** 为可选字段。网关拒绝或无法提供 `/api/ratio_config` 时，扩展会把它设为 `false`，避免重复探测。将其设为 `true` 或删除该字段即可重新探测。
 - **`settings.onboardingWarnCountdown`** 是内部状态，用于将未配置 provider 的提醒限制为三次启动。
 
 ### API 路由
@@ -165,9 +167,7 @@ Pi 会在模型发现完成后，按精确模型 ID 应用这些覆盖。Provide
 
 该命令会刷新当前可用的目录，并将模板写入 `<agentDir>/models-generated.json`。它不会修改由用户维护的 `models.json`；请把需要的 provider 和模型条目复制到该文件中，并与已有内容合并。如果某个 provider 尚无可用目录，请先打开 `/model`，再重新运行生成命令。
 
-### 从 v0.4 迁移
-
-扩展不再读取旧的 `modelOverrides` 或 `settings.sendSessionAffinityHeaders` 字段。请将原有的 `api` 选择迁移到 `modelApiOverrides`——精确匹配可使用 `^model-id$` 这样的表达式——并按上例将模型元数据和 `compat` 设置迁移到 pi 的 `models.json`。
+### 配置迁移
 
 `<agentDir>` 的默认位置为：
 
@@ -176,7 +176,7 @@ Pi 会在模型发现完成后，按精确模型 ID 应用这些覆盖。Provide
 | Linux / macOS | `~/.pi/agent` |
 | Windows | `%USERPROFILE%\.pi\agent` |
 
-首次使用时，已有的 `<agentDir>/extensions/provider-newapi.json` 会从旧目录移走，并在 `extension-settings` 下归档为 `provider-newapi.YYMMDD-HHMMSS.json.bak`；支持的配置项会迁移到新建的标准配置文件中。迁移 schema `0` 配置前也会创建同样的时间戳备份。Schema `0` 包含旧的 `modelOverrides` 字段；请将备份中的模型元数据和兼容性设置迁移到 pi 的 `models.json`，并将旧的 API 选择迁移到 `modelApiOverrides`。声明版本为 `1` 的文件始终按 schema `1` 校验，其中的 v0 专属字段会作为校验错误报告，而不会导致文件被重新判定为 v0。
+首次使用时，已有的 `<agentDir>/extensions/provider-newapi.json` 会从旧目录移走，并在 `extension-settings` 下归档为 `provider-newapi.YYMMDD-HHMMSS.json.bak`；支持的配置项会迁移到当前 schema。Schema `1` 文件会在创建时间戳备份后升级到 schema `2`。声明版本为 `2` 的文件始终按 schema `2` 校验；schema `0` 和缺少版本字段的文件会被拒绝、归档并替换为空配置。
 
 如果 JSON 解析或配置 schema 校验失败，无效文件会移动为同样格式的时间戳备份，并替换为有效的空配置。每当创建备份时，警告都会使用以下恢复指引：
 

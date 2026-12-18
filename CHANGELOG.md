@@ -9,10 +9,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - Match upstream model IDs against pi's built-in catalog with and without a leading vendor prefix, so IDs such as `newapi/deepseek-v4-flash` still receive enriched metadata.
+- Disable `/api/ratio_config` probing for a provider after its first failure (HTTP error, `success: false`, or network error), persist the state as `ratioConfigAvailable: false`, and warn only once. Refs #3.
 
 ### Changed
 
 - Updated development dependencies `@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent` to 1.10.0, whose built-in catalog includes `deepseek-flash`.
+- Bumped the configuration schema to version 2, adding optional `ratioConfigAvailable`; schema 1 configs are migrated to schema 2 with a backup, and schema 0 support is removed.
 
 ## [0.5.1] - 2026-10-08
 

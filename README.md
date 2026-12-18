@@ -85,7 +85,7 @@ Pi controls when dynamic provider catalogs are refreshed:
 - `pi update --models` forces an immediate refresh when you do not want to wait for the background update.
 - After a successful refresh, pi stores the provider catalog in `<agentDir>/models-store.json`.
 - When network access is disabled, the extension restores the last successful catalog without contacting NewAPI.
-- If a refresh fails, the last good catalog remains available. `/api/ratio_config` is optional, but `/v1/models` must succeed to produce a fresh catalog.
+- If a refresh fails, the last good catalog remains available. `/api/ratio_config` is optional, but `/v1/models` must succeed to produce a fresh catalog. When `/api/ratio_config` fails (HTTP error, `success: false`, or network error), the extension warns once and records `ratioConfigAvailable: false` for that provider; later refreshes skip the endpoint until you remove the field or set it to `true`.
 - Requests allow 15 seconds for `/v1/models`, 10 seconds for optional ratio metadata, and 5 seconds for the add-provider reachability check. Pi's global HTTP dispatcher still provides proxy routing and idle-timeout handling underneath these local limits.
 
 Catalog updates use pi's generation-checked publishing API, so an older, slower refresh cannot overwrite newer model data. API keys are never included in the catalog store.
@@ -96,7 +96,7 @@ The add and remove commands manage `<agentDir>/extension-settings/provider-newap
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "providers": {
     "my_gateway": {
       "baseUrl": "https://ai.example.com",
@@ -116,10 +116,12 @@ The add and remove commands manage `<agentDir>/extension-settings/provider-newap
 }
 ```
 
-- **`version`** is the sole configuration schema discriminator. A missing value or `0` selects schema `0`; `1` selects the current schema. Schema validation never changes that selection. Invalid fields are reported by their full paths, while files declaring a newer schema are preserved and rejected until the extension is upgraded.
+- **`version`** is the sole configuration schema discriminator. `2` selects the current schema; `1` files are migrated to schema `2` after a timestamped backup. Schema `0` and unversioned files are no longer supported and are archived and replaced with an empty configuration. Validation never changes the declared version. Invalid fields are reported by their full paths, while files declaring a newer schema are preserved and rejected until the extension is upgraded.
+- Each schema release only migrates the immediately preceding schema. Older files report the last release that still supports their schema so you can downgrade to it, let it auto-upgrade the config, then upgrade back.
 - **`providers`** contains one entry per NewAPI gateway. Each key becomes the provider ID shown by pi.
 - **`baseUrl`** is the gateway root URL, without `/v1`. Trailing slashes are removed automatically.
 - **`modelApiOverrides`** is optional; omitting it is equivalent to an empty object. When present, it maps JavaScript regular expressions to pi APIs. Rules are checked in JSON order, and the first match wins. Supported values are `anthropic-messages`, `openai-completions`, and `openai-responses`. Invalid regular expressions are ignored with a warning; unsupported API values fail schema validation and trigger the timestamped config backup described below.
+- **`ratioConfigAvailable`** is optional. The extension sets it to `false` after the gateway rejects or fails to serve `/api/ratio_config`, preventing repeated probes. Set it to `true` or remove it to enable probing again.
 - **`settings.onboardingWarnCountdown`** is internal state that limits the no-provider reminder to three startups.
 
 ### API routing
@@ -165,9 +167,7 @@ For models that are not in pi's built-in catalog, run:
 
 The command refreshes the available catalogs and writes templates to `<agentDir>/models-generated.json`. It does not modify pi's user-owned `models.json`: copy the relevant provider and model entries into that file and merge them with anything already there. If a provider has no available catalog yet, open `/model` first and then rerun the generator.
 
-### Migrating from v0.4
-
-The extension no longer reads its former `modelOverrides` or `settings.sendSessionAffinityHeaders` fields. Move old `api` choices to `modelApiOverrides`—use a pattern such as `^model-id$` for an exact match—and move model metadata and `compat` settings to pi's `models.json` as shown above.
+### Configuration migration
 
 The default `<agentDir>` is:
 
@@ -176,7 +176,7 @@ The default `<agentDir>` is:
 | Linux / macOS | `~/.pi/agent` |
 | Windows | `%USERPROFILE%\.pi\agent` |
 
-On first use, an existing `<agentDir>/extensions/provider-newapi.json` is moved out of the legacy directory and archived under `extension-settings` as `provider-newapi.YYMMDD-HHMMSS.json.bak`; supported settings are migrated into a new canonical config. The same timestamped backup is created before migrating schema `0` files. Schema `0` includes the former `modelOverrides` field: move its metadata and compatibility values from the backup into pi's `models.json`, and move old API choices into `modelApiOverrides`. A file declaring version `1` is always validated as schema `1`; v0-only fields in it are validation errors rather than a reason to reclassify it.
+On first use, an existing `<agentDir>/extensions/provider-newapi.json` is moved out of the legacy directory and archived under `extension-settings` as `provider-newapi.YYMMDD-HHMMSS.json.bak`; supported settings are migrated into the current schema. Schema `1` files are upgraded to schema `2` after a timestamped backup is created. A file declaring `"version": 2` is always validated as schema `2`; schema `0` and unversioned files are rejected, archived, and replaced with an empty configuration.
 
 If JSON parsing or config schema validation fails, the invalid file is moved to the same timestamped backup format and replaced with a valid empty configuration. Whenever a backup is created, the warning uses this recovery instruction:
 
