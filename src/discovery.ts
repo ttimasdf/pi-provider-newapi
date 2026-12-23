@@ -1,7 +1,6 @@
-/** Discovers NewAPI models and maintains Pi's provider-scoped catalog cache. */
+/** Discovers NewAPI models. Pi's createProvider() restores, publishes, and persists the catalog. */
 
-import type { Api, Model, RefreshModelsContext } from "@earendil-works/pi-ai";
-import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
+import type { Model, RefreshModelsContext } from "@earendil-works/pi-ai";
 import { readConfig, updateConfig } from "./config.ts";
 import { RATIO_CONFIG_FETCH_TIMEOUT_MS } from "./constants.ts";
 import { fetchWithTimeout, NewAPIError } from "./http.ts";
@@ -11,7 +10,7 @@ import {
 	parseModelsResponse,
 	parseRatioConfig,
 } from "./models.ts";
-import { EMPTY_RATIOS } from "./types.ts";
+import { EMPTY_RATIOS, type NewAPIModelApi } from "./types.ts";
 
 async function disableRatioConfig(providerName: string): Promise<void> {
 	try {
@@ -28,18 +27,19 @@ async function disableRatioConfig(providerName: string): Promise<void> {
 	}
 }
 
-/** Refresh the provider catalog while retaining the last good cached result on failure. */
-export async function refreshProviderModels(
+/**
+ * Fetch the provider catalog. Throws on failure: createProvider() persists whatever this returns
+ * as a fresh catalog, and pi reports the error per provider while the last good catalog stays.
+ */
+export async function fetchProviderModels(
 	providerName: string,
 	context: RefreshModelsContext,
-): Promise<ProviderModelConfig[]> {
+): Promise<readonly Model<NewAPIModelApi>[]> {
 	const config = readConfig();
 	const entry = config.providers[providerName];
-	if (!entry) return [];
+	if (!entry) throw new Error(`NewAPI provider "${providerName}" is not configured`);
 
-	const cachedModels = (context.stored?.models ?? []) as unknown as ProviderModelConfig[];
-	// Offline startup and cancelled refreshes must never discard the last usable catalog.
-	if (!context.allowNetwork || context.signal.aborted) return cachedModels;
+	const cachedModels = (context.stored?.models ?? []) as readonly Model<NewAPIModelApi>[];
 
 	const credential = context.credential;
 	const apiKey = credential?.type === "api_key" && credential.key ? credential.key : undefined;
@@ -101,21 +101,13 @@ export async function refreshProviderModels(
 			return cachedModels;
 		}
 
-		if (context.signal.aborted) return cachedModels;
-		await context.publish({
-			persist: {
-				models: models as unknown as Model<Api>[],
-				checkedAt: Date.now(),
-			},
-		});
 		return models;
 	} catch (err) {
-		// Discovery failures are isolated to this refresh; Pi can continue with cached models.
-		if (err instanceof NewAPIError && err.code === "aborted") return cachedModels;
+		if (err instanceof NewAPIError && err.code === "aborted") throw err;
 		console.warn(
 			`NewAPI [${providerName}]: refresh failed — ${err instanceof Error ? err.message : String(err)}` +
 				(cachedModels.length > 0 ? " (serving cached catalog)" : ""),
 		);
-		return cachedModels;
+		throw err;
 	}
 }

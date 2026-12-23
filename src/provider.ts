@@ -1,26 +1,43 @@
 /** Registers configured NewAPI gateways as dynamic Pi model providers. */
 
-import { getProviders } from "@earendil-works/pi-ai/compat";
+import type { Provider } from "@earendil-works/pi-ai";
+import {
+	anthropicMessagesApi,
+	createProvider,
+	envApiKeyAuth,
+	getProviders,
+	openAICompletionsApi,
+	openAIResponsesApi,
+} from "@earendil-works/pi-ai/compat";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { refreshProviderModels } from "./discovery.ts";
-import { DEFAULT_MODEL_API } from "./constants.ts";
-import type { NewAPIConfig, ProviderEntry } from "./types.ts";
+import { fetchProviderModels } from "./discovery.ts";
+import type { NewAPIConfig, NewAPIModelApi, ProviderEntry } from "./types.ts";
 
 export interface ProviderRuntimeState {
 	registered: Set<string>;
 }
 
-export function registerNewAPIProvider(pi: ExtensionAPI, name: string, entry: ProviderEntry): void {
-	pi.registerProvider(name, {
+export function createNewAPIProvider(name: string, entry: ProviderEntry): Provider<NewAPIModelApi> {
+	return createProvider<NewAPIModelApi>({
+		id: name,
 		name: `NewAPI (${name})`,
 		baseUrl: entry.baseUrl.replace(/\/+$/, ""),
-		api: DEFAULT_MODEL_API,
-		// The empty startup catalog makes /login available before authenticated discovery runs.
+		auth: { apiKey: envApiKeyAuth("NewAPI API key", []) },
+		// The empty baseline makes /login available before authenticated discovery runs.
 		models: [],
-		async refreshModels(context) {
-			return refreshProviderModels(name, context);
+		api: {
+			"anthropic-messages": anthropicMessagesApi(),
+			"openai-completions": openAICompletionsApi(),
+			"openai-responses": openAIResponsesApi(),
 		},
+		fetchModels: (context) => fetchProviderModels(name, context),
 	});
+}
+
+export function registerNewAPIProvider(pi: ExtensionAPI, name: string, entry: ProviderEntry): void {
+	// Pi rebuilds its providers on every refresh. A complete provider keeps its models through
+	// that, while the name + config form loses them until the gateway has answered.
+	pi.registerProvider(createNewAPIProvider(name, entry));
 }
 
 export function registerConfiguredProviders(
