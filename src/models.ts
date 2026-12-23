@@ -2,7 +2,6 @@
 
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { getModels, type BuiltinProvider } from "@earendil-works/pi-ai/compat";
-import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 import { NewAPIError } from "./http.ts";
 import {
 	API_PREFERENCE,
@@ -18,8 +17,6 @@ import {
 } from "./constants.ts";
 import { EMPTY_RATIOS } from "./types.ts";
 import type { ModelLookupItem, NewAPIModelApi, NewAPIModelEntry, Ratios } from "./types.ts";
-
-type ProviderChatModelConfig = Extract<ProviderModelConfig, { type?: "chat" }>;
 
 export function resolveApiBaseUrl(baseUrl: string, api: Api): string {
 	switch (api) {
@@ -215,12 +212,12 @@ export function buildProviderModels(params: {
 	apiModels: NewAPIModelEntry[];
 	ratios: Ratios;
 	modelApiOverrides: Record<string, string>;
-}): ProviderChatModelConfig[] {
+}): Model<NewAPIModelApi>[] {
 	const { providerName, baseUrl, apiModels, ratios, modelApiOverrides } = params;
 	const enrichmentLookup = getEnrichmentLookup();
 	const { rules, errors } = compileModelApiOverrides(modelApiOverrides);
 	for (const error of errors) console.warn(`NewAPI [${providerName}]: modelApiOverrides ${error} — ignoring it.`);
-	const models: ProviderChatModelConfig[] = [];
+	const models: Model<NewAPIModelApi>[] = [];
 
 	for (const modelEntry of apiModels) {
 		const enriched = lookupEnrichedModel(enrichmentLookup, modelEntry.id);
@@ -268,6 +265,7 @@ export function buildProviderModels(params: {
 		models.push({
 			id: modelEntry.id,
 			name,
+			provider: providerName,
 			api,
 			baseUrl: resolveApiBaseUrl(baseUrl, api),
 			reasoning,

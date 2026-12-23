@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep the stored catalog available while pi refreshes it. Gateways are now registered as complete pi providers built with `createProvider()`, so hosts that query `pi --mode rpc` right after launch no longer get an empty model list or `Model not found`.
+- Report failed discovery to pi, which until now treated every refresh as successful. The last good catalog still stays available.
+
 ## [0.6.0] - 2026-12-18
 
 ### Fixed

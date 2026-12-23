@@ -7,18 +7,19 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import type { Api, Model, RefreshModelsContext } from "@earendil-works/pi-ai";
-import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 
 import { readConfig, writeConfigAtomic } from "../src/config.ts";
 import { CONFIG_SCHEMA_VERSION } from "../src/constants.ts";
-import { refreshProviderModels } from "../src/discovery.ts";
+import { fetchProviderModels } from "../src/discovery.ts";
+import { createNewAPIProvider } from "../src/provider.ts";
 
 type ModelsPublication = Parameters<RefreshModelsContext["publish"]>[0];
 
-function cachedModel(id: string): ProviderModelConfig {
+function cachedModel(id: string): Model<Api> {
 	return {
 		id,
 		name: id,
+		provider: "gw",
 		api: "openai-completions",
 		baseUrl: "https://gw.example.com/v1",
 		reasoning: false,
@@ -29,8 +30,13 @@ function cachedModel(id: string): ProviderModelConfig {
 	};
 }
 
-function storedModels(models: ProviderModelConfig[]): readonly Model<Api>[] {
-	return models as unknown as readonly Model<Api>[];
+/** Applies publications the way pi does and records them. */
+function recordPublications(publications: ModelsPublication[]): RefreshModelsContext["publish"] {
+	return async (publication) => {
+		publications.push(publication);
+		publication.update?.();
+		return true;
+	};
 }
 
 function makeContext(publish: RefreshModelsContext["publish"]): RefreshModelsContext {
@@ -80,23 +86,75 @@ async function withAgentDir(run: () => Promise<void>): Promise<void> {
 	}
 }
 
-test("refreshProviderModels: restores context.stored without network access", async () => {
+test("createNewAPIProvider: exposes the stored catalog without network access", async () => {
 	await withAgentDir(async () => {
-		const cached = [cachedModel("cached-model")];
-		const result = await refreshProviderModels("gw", {
+		const provider = createNewAPIProvider("gw", { baseUrl: "https://gw.example.com" });
+		assert.deepEqual(provider.getModels(), []);
+
+		const publications: ModelsPublication[] = [];
+		await provider.refreshModels?.({
 			allowNetwork: false,
 			signal: new AbortController().signal,
-			stored: { models: storedModels(cached), checkedAt: 1 },
-			publish: async () => {
-				throw new Error("offline refresh must not publish");
-			},
+			stored: { models: [cachedModel("cached-model")], checkedAt: 1 },
+			publish: recordPublications(publications),
 		});
 
-		assert.deepEqual(result, cached);
+		assert.deepEqual(provider.getModels().map((model) => model.id), ["cached-model"]);
+		assert.ok(publications.every((publication) => publication.persist === undefined));
 	});
 });
 
-test("refreshProviderModels: persists fresh models through context.publish", async () => {
+test("createNewAPIProvider: keeps the stored catalog when a refresh fails", async () => {
+	await withAgentDir(async () => {
+		const previousFetch = globalThis.fetch;
+		globalThis.fetch = async () => jsonResponse({}, 502);
+		const provider = createNewAPIProvider("gw", { baseUrl: "https://gw.example.com" });
+		const publications: ModelsPublication[] = [];
+
+		try {
+			const warnings = await captureWarnings(async () => {
+				await assert.rejects(async () =>
+					provider.refreshModels?.({
+						allowNetwork: true,
+						signal: new AbortController().signal,
+						stored: { models: [cachedModel("cached-model")], checkedAt: 1 },
+						publish: recordPublications(publications),
+					}),
+				);
+			});
+
+			assert.match(warnings.at(-1) ?? "", /refresh failed.*502.*serving cached catalog/);
+			assert.deepEqual(provider.getModels().map((model) => model.id), ["cached-model"]);
+			assert.ok(publications.every((publication) => publication.persist === undefined));
+		} finally {
+			globalThis.fetch = previousFetch;
+		}
+	});
+});
+
+test("createNewAPIProvider: keeps the stored catalog when the gateway lists no models", async () => {
+	await withAgentDir(async () => {
+		const previousFetch = globalThis.fetch;
+		globalThis.fetch = async () => jsonResponse({ data: [] });
+		const provider = createNewAPIProvider("gw", { baseUrl: "https://gw.example.com" });
+
+		try {
+			const warnings = await captureWarnings(async () => {
+				await provider.refreshModels?.({
+					...makeContext(recordPublications([])),
+					stored: { models: [cachedModel("cached-model")], checkedAt: 1 },
+				});
+			});
+
+			assert.match(warnings.at(-1) ?? "", /zero models.*keeping cached catalog/);
+			assert.deepEqual(provider.getModels().map((model) => model.id), ["cached-model"]);
+		} finally {
+			globalThis.fetch = previousFetch;
+		}
+	});
+});
+
+test("createNewAPIProvider: publishes and persists fresh models", async () => {
 	await withAgentDir(async () => {
 		const previousFetch = globalThis.fetch;
 		const requestedUrls: string[] = [];
@@ -114,15 +172,9 @@ test("refreshProviderModels: persists fresh models through context.publish", asy
 		};
 
 		try {
-			const context: RefreshModelsContext = {
-				allowNetwork: true,
-				signal: new AbortController().signal,
-				publish: async (publication) => {
-					publications.push(publication);
-					return true;
-				},
-			};
-			const result = await refreshProviderModels("gw", context);
+			const provider = createNewAPIProvider("gw", { baseUrl: "https://gw.example.com" });
+			await provider.refreshModels?.(makeContext(recordPublications(publications)));
+			const result = provider.getModels();
 
 			assert.deepEqual(requestedUrls, [
 				"https://gw.example.com/api/ratio_config",
@@ -130,17 +182,17 @@ test("refreshProviderModels: persists fresh models through context.publish", asy
 			]);
 			assert.equal(result.length, 1);
 			assert.equal(result[0].id, "fresh-model");
+			assert.equal(result[0].provider, "gw");
 			assert.equal(publications.length, 1);
-			assert.deepEqual(publications[0].persist?.models, storedModels(result));
+			assert.deepEqual(publications[0].persist?.models, result);
 			assert.equal(typeof publications[0].persist?.checkedAt, "number");
-			assert.equal(publications[0].update, undefined);
 		} finally {
 			globalThis.fetch = previousFetch;
 		}
 	});
 });
 
-test("refreshProviderModels: disables ratio config after success:false and stops probing", async () => {
+test("fetchProviderModels: disables ratio config after success:false and stops probing", async () => {
 	await withAgentDir(async () => {
 		const previousFetch = globalThis.fetch;
 		const requestedUrls: string[] = [];
@@ -155,8 +207,8 @@ test("refreshProviderModels: disables ratio config after success:false and stops
 		try {
 			const warnings = await captureWarnings(async () => {
 				const context = makeContext(async () => true);
-				await refreshProviderModels("gw", context);
-				await refreshProviderModels("gw", context);
+				await fetchProviderModels("gw", context);
+				await fetchProviderModels("gw", context);
 			});
 
 			assert.equal(requestedUrls.filter((url) => url.endsWith("/api/ratio_config")).length, 1);
@@ -169,7 +221,7 @@ test("refreshProviderModels: disables ratio config after success:false and stops
 	});
 });
 
-test("refreshProviderModels: disables ratio config after HTTP rejection", async () => {
+test("fetchProviderModels: disables ratio config after HTTP rejection", async () => {
 	await withAgentDir(async () => {
 		const previousFetch = globalThis.fetch;
 		globalThis.fetch = async (input) => {
@@ -181,7 +233,7 @@ test("refreshProviderModels: disables ratio config after HTTP rejection", async 
 
 		try {
 			const warnings = await captureWarnings(async () => {
-				await refreshProviderModels("gw", makeContext(async () => true));
+				await fetchProviderModels("gw", makeContext(async () => true));
 			});
 
 			assert.equal(warnings.length, 1);
@@ -193,7 +245,7 @@ test("refreshProviderModels: disables ratio config after HTTP rejection", async 
 	});
 });
 
-test("refreshProviderModels: disables ratio config after a fetch failure", async () => {
+test("fetchProviderModels: disables ratio config after a fetch failure", async () => {
 	await withAgentDir(async () => {
 		const previousFetch = globalThis.fetch;
 		globalThis.fetch = async (input) => {
@@ -204,7 +256,7 @@ test("refreshProviderModels: disables ratio config after a fetch failure", async
 
 		try {
 			const warnings = await captureWarnings(async () => {
-				await refreshProviderModels("gw", makeContext(async () => true));
+				await fetchProviderModels("gw", makeContext(async () => true));
 			});
 
 			assert.equal(warnings.length, 1);
@@ -216,7 +268,7 @@ test("refreshProviderModels: disables ratio config after a fetch failure", async
 	});
 });
 
-test("refreshProviderModels: skips ratio config when disabled in provider config", async () => {
+test("fetchProviderModels: skips ratio config when disabled in provider config", async () => {
 	await withAgentDir(async () => {
 		writeConfigAtomic({
 			version: CONFIG_SCHEMA_VERSION,
@@ -235,7 +287,7 @@ test("refreshProviderModels: skips ratio config when disabled in provider config
 
 		try {
 			const warnings = await captureWarnings(async () => {
-				const result = await refreshProviderModels("gw", makeContext(async () => true));
+				const result = await fetchProviderModels("gw", makeContext(async () => true));
 				assert.equal(result.length, 1);
 			});
 
